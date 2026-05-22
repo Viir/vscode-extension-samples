@@ -17,7 +17,8 @@
 		"vscode": "^1.100.0"
 	},
 	"activationEvents": [
-		"onLanguage:plaintext"
+		"onLanguage:plaintext",
+		"workspaceContains:**/*.elm"
 	],
 	"main": "./client/out/extension",
 	"contributes": {

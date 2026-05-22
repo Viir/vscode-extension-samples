@@ -160,6 +160,13 @@ documents.onDidChangeContent(change => {
 });
 
 async function validateTextDocument(textDocument: TextDocument): Promise<Diagnostic[]> {
+	// Elm-specific demo: showcase diagnostics with multiple locations
+	// (LSP `relatedInformation`) inspired by the elm-review
+	// `Rule.errorWithMultipleRanges` feature request.
+	if (textDocument.uri.endsWith('.elm')) {
+		return validateElmDocument(textDocument);
+	}
+
 	// In this simple example we get the settings for every validate run.
 	const settings = await getDocumentSettings(textDocument.uri);
 
@@ -202,6 +209,139 @@ async function validateTextDocument(textDocument: TextDocument): Promise<Diagnos
 		diagnostics.push(diagnostic);
 	}
 	return diagnostics;
+}
+
+/**
+ * Locate the (first) range of a declaration name like `declAlfa`, `declBeta`,
+ * etc., inside the given document. Returns `undefined` if the name is not
+ * found. A fallback range at the start of the document is provided by the
+ * caller when needed so that diagnostics still surface in the UI.
+ */
+function findDeclRange(textDocument: TextDocument, name: string) {
+	const text = textDocument.getText();
+	const idx = text.indexOf(name);
+	if (idx < 0) {
+		return undefined;
+	}
+	return {
+		start: textDocument.positionAt(idx),
+		end: textDocument.positionAt(idx + name.length)
+	};
+}
+
+/**
+ * Build a sibling URI in the same directory as `uri`, e.g.
+ * `file:///x/y/Foo.elm` + `Bar.elm` → `file:///x/y/Bar.elm`.
+ */
+function siblingUri(uri: string, fileName: string): string {
+	const slash = uri.lastIndexOf('/');
+	if (slash < 0) {
+		return uri;
+	}
+	return uri.substring(0, slash + 1) + fileName;
+}
+
+function validateElmDocument(textDocument: TextDocument): Diagnostic[] {
+	const uri = textDocument.uri;
+	const fallbackRange = {
+		start: textDocument.positionAt(0),
+		end: textDocument.positionAt(0)
+	};
+
+	const rangeOf = (name: string) =>
+		findDeclRange(textDocument, name) ?? fallbackRange;
+
+	if (uri.endsWith('DemoSameFile.elm')) {
+		// Diagnostic #1: only a primary range, no related locations.
+		const first: Diagnostic = {
+			severity: DiagnosticSeverity.Warning,
+			range: rangeOf('declAlfa'),
+			message: 'declAlfa: single-location diagnostic (primary range only).',
+			source: 'elm-review-demo'
+		};
+
+		// Diagnostic #2: primary range plus two additional related locations
+		// in the *same* file.
+		const second: Diagnostic = {
+			severity: DiagnosticSeverity.Warning,
+			range: rangeOf('declBeta'),
+			message:
+				'declBeta is inconsistent with the related declarations below.',
+			source: 'elm-review-demo'
+		};
+		if (hasDiagnosticRelatedInformationCapability) {
+			second.relatedInformation = [
+				{
+					location: { uri, range: rangeOf('declGamma') },
+					message: 'Related: declGamma uses a different shape here.'
+				},
+				{
+					location: { uri, range: rangeOf('declDelta') },
+					message: 'Related: declDelta uses yet another shape here.'
+				}
+			];
+		}
+
+		return [first, second];
+	}
+
+	if (uri.endsWith('DemoOtherFile.elm')) {
+		// One diagnostic whose related locations live in *other* files in
+		// the same directory.
+		const diagnostic: Diagnostic = {
+			severity: DiagnosticSeverity.Warning,
+			range: rangeOf('declAlfa'),
+			message:
+				'declAlfa is called with conflicting types across modules. See related locations.',
+			source: 'elm-review-demo'
+		};
+		if (hasDiagnosticRelatedInformationCapability) {
+			const otherA = siblingUri(uri, 'OtherFileA.elm');
+			const otherB = siblingUri(uri, 'OtherFileB.elm');
+			const otherADoc = documents.get(otherA);
+			const otherBDoc = documents.get(otherB);
+			const rangeInOther = (
+				doc: TextDocument | undefined,
+				name: string
+			) => (doc ? findDeclRange(doc, name) : undefined) ?? {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 0 }
+			};
+			diagnostic.relatedInformation = [
+				{
+					location: {
+						uri: otherA,
+						range: rangeInOther(otherADoc, 'declBeta')
+					},
+					message: 'Related: declBeta in OtherFileA.elm calls it as Int.'
+				},
+				{
+					location: {
+						uri: otherB,
+						range: rangeInOther(otherBDoc, 'declGamma')
+					},
+					message:
+						'Related: declGamma in OtherFileB.elm calls it as String.'
+				}
+			];
+		}
+		return [diagnostic];
+	}
+
+	// Generic .elm file: emit one diagnostic on declAlfa if it exists.
+	const primary = findDeclRange(textDocument, 'declAlfa');
+	if (!primary) {
+		return [];
+	}
+	return [
+		{
+			severity: DiagnosticSeverity.Information,
+			range: primary,
+			message:
+				'declAlfa found. Rename the file to end with DemoSameFile.elm or DemoOtherFile.elm to see multi-location diagnostics.',
+			source: 'elm-review-demo'
+		}
+	];
 }
 
 connection.onDidChangeWatchedFiles(_change => {
